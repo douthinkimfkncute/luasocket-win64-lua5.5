@@ -18,6 +18,9 @@ jobs:
     name: Build LuaSocket 3.1.0 for Windows x64
     runs-on: ubuntu-22.04
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+    
       - name: Install archive utilities
         run: |
           sudo apt-get update
