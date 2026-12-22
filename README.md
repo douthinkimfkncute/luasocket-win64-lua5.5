@@ -1,4 +1,4 @@
-# LuaSocket 3.1.0 for Lua 5.5 — Windows x64
+# LuaSocket 3.1.0 for Lua 5.5 Windows x64
 
 Prebuilt LuaSocket modules for LuaBinaries 5.5.0 (DLLw6 / MinGW-w64 / MSVCRT).
 
