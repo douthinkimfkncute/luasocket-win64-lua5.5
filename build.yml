@@ -1,0 +1,144 @@
+name: Build LuaSocket for LuaBinaries 5.5 x64 (MSVCRT)
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - 'v*'
+  workflow_dispatch:
+  release:
+    types:
+      - published
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build LuaSocket 3.1.0 for Windows x64
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Install archive utilities
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y curl unzip zip file tar
+
+      - name: Download pinned MSVCRT cross-toolchain
+        shell: bash
+        run: |
+          set -euxo pipefail
+          archive="llvm-mingw-20261215-msvcrt-ubuntu-22.04-x86_64.tar.xz"
+          url="https://github.com/mstorsjo/llvm-mingw/releases/download/20261215/${archive}"
+          curl --fail --location --retry 5 --retry-all-errors "$url" --output "$archive"
+          echo "3977993456c53a4347f444c103d84db2dc05a83e358c3a30816601ed1ad6a9a7  ${archive}" | sha256sum --check
+          mkdir -p "$RUNNER_TEMP/llvm-mingw"
+          tar -xJf "$archive" --directory "$RUNNER_TEMP/llvm-mingw" --strip-components=1
+          echo "$RUNNER_TEMP/llvm-mingw/bin" >> "$GITHUB_PATH"
+          echo "LLVM_MINGW_BIN=$RUNNER_TEMP/llvm-mingw/bin" >> "$GITHUB_ENV"
+
+      - name: Fetch pinned LuaSocket source
+        shell: bash
+        run: |
+          set -euxo pipefail
+          git clone https://github.com/lunarmodules/luasocket.git upstream
+          git -C upstream checkout 9e5a5efe14b8b79c5f16cdf0fd902cacee50e2a3
+          git -C upstream status --short --branch
+
+      - name: Download matching LuaBinaries Lua 5.5.0 x64 SDK
+        shell: bash
+        run: |
+          set -euxo pipefail
+          url="https://sourceforge.net/projects/luabinaries/files/5.5.0/Windows%20Libraries/Dynamic/lua-5.5.0_Win64_dllw6_lib.zip/download"
+          curl --fail --location --retry 5 --retry-all-errors "$url" --output lua55-sdk.zip
+          mkdir -p lua55-sdk
+          unzip -q lua55-sdk.zip -d lua55-sdk
+
+          lua_dll="$(find lua55-sdk -type f -iname 'lua55.dll' -print -quit)"
+          lua_header="$(find lua55-sdk -type f -iname 'lua.h' -print -quit)"
+          test -n "$lua_dll"
+          test -n "$lua_header"
+          test -f "$lua_dll"
+          test -f "$lua_header"
+
+          echo "LUA55_DLL=$GITHUB_WORKSPACE/$lua_dll" >> "$GITHUB_ENV"
+          echo "LUA55_INCLUDE=$GITHUB_WORKSPACE/$(dirname "$lua_header")" >> "$GITHUB_ENV"
+
+      - name: Compile and stage LuaSocket
+        shell: bash
+        run: |
+          set -euxo pipefail
+          compiler="$LLVM_MINGW_BIN/x86_64-w64-mingw32-clang"
+          test -x "$compiler"
+          "$compiler" --version
+
+          make -C upstream/src clean \
+            PLAT=mingw LUAV=5.5 \
+            CC="$compiler" LD="$compiler" \
+            LUAINC_mingw="$LUA55_INCLUDE" \
+            LUALIB_mingw="$LUA55_DLL"
+
+          make -C upstream/src -j2 all \
+            PLAT=mingw LUAV=5.5 DEBUG=NODEBUG \
+            CC="$compiler" LD="$compiler" \
+            LUAINC_mingw="$LUA55_INCLUDE" \
+            LUALIB_mingw="$LUA55_DLL"
+
+          prefix="$GITHUB_WORKSPACE/dist/package"
+          mkdir -p "$prefix"
+          make -C upstream/src install \
+            PLAT=mingw LUAV=5.5 DEBUG=NODEBUG \
+            CC="$compiler" LD="$compiler" \
+            LUAINC_mingw="$LUA55_INCLUDE" \
+            LUALIB_mingw="$LUA55_DLL" \
+            prefix="$prefix" \
+            CDIR=lib/lua/5.5 \
+            LDIR=share/lua/5.5
+
+          cp upstream/LICENSE "$prefix/LICENSE-LuaSocket.txt"
+          cat > "$prefix/README-INSTALL.txt" <<'EOF'
+          LuaSocket 3.1.0 — LuaBinaries Lua 5.5.0, Windows x64, MSVCRT
+
+          This archive contains a LuaRocks-style tree:
+            lib/lua/5.5/       native modules (socket/core.dll, mime/core.dll)
+            share/lua/5.5/     Lua modules (socket/*.lua, socket.lua, mime.lua, ltn12.lua)
+
+          For the default per-user LuaRocks tree, merge the contents of this
+          archive into: %APPDATA%\luarocks
+
+          This build targets the LuaBinaries Win64 DLLw6 build (MinGW-w64 / MSVCRT)
+          and dynamically links to lua55.dll. It is not a universal binary for
+          every Lua 5.5 distribution: do not use it with MSVC- or UCRT-built Lua
+          runtimes, Lua 5.4, or 32-bit Lua.
+          EOF
+
+          file "$prefix/lib/lua/5.5/socket/core.dll"
+          file "$prefix/lib/lua/5.5/mime/core.dll"
+
+          mkdir -p dist
+          (cd "$prefix" && zip -qr "$GITHUB_WORKSPACE/dist/luasocket-3.1.0-lua5.5.0-win64-msvcrt.zip" .)
+          sha256sum dist/*.zip | tee dist/SHA256SUMS.txt
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: luasocket-3.1.0-lua5.5.0-win64-msvcrt
+          path: |
+            dist/*.zip
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish or update GitHub Release for version tags
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/*.zip dist/SHA256SUMS.txt --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist/*.zip dist/SHA256SUMS.txt \
+              --title "LuaSocket 3.1.0 for Lua 5.5 x64 (MSVCRT)" \
+              --notes "Prebuilt LuaSocket modules for LuaBinaries 5.5.0 Win64 DLLw6 (MinGW-w64 / MSVCRT). See the archive README-INSTALL.txt for compatibility and installation details."
+          fi
